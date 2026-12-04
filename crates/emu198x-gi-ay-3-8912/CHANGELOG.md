@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-04
+
+### Changed
+
+- Use `emu198x-gi-ay-3-8910` 0.6.3, which adds support for the PSG reset pin.
+
 ## [0.1.1] - 2026-12-02
 
 ### Changed
