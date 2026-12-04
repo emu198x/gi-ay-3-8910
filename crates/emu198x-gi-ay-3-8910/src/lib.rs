@@ -187,6 +187,27 @@ impl Ay3_8910 {
         }
     }
 
+    /// Pulse the active-low RESET pin.
+    ///
+    /// Clear the registers and restart the internal generators. Host pin
+    /// inputs, resampling phase and audio already produced are retained.
+    pub fn reset(&mut self) {
+        self.regs = [0; 16];
+        self.selected = 0;
+        self.tone_counter = [0; 3];
+        self.tone_output = [false; 3];
+        self.noise_counter = 0;
+        self.noise_output = false;
+        self.noise_lfsr = 1;
+        self.noise_prescale = false;
+        self.env_counter = 0;
+        self.env_att = false;
+        self.env_holding = false;
+        self.env_level = 0;
+        self.env_prescale = false;
+        self.prescaler = 0;
+    }
+
     /// Configure the host-side wiring of AY I/O port A (register 14).
     /// Bits that are pulled low on the motherboard read back as 0 even
     /// when the chip drives them high. On the Sinclair 128K family
@@ -573,6 +594,45 @@ impl Ay3_8910 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reset_silences_the_chip_without_discarding_previous_audio() {
+        let mut ay = Ay3_8910::new(32_000, 4_000, 8);
+        ay.set_variant(Variant::Ym2149);
+        ay.set_port_a_input_mask(0x7f);
+        ay.set_port_b_input(0x5a);
+        ay.select_register(7);
+        ay.write_data(0x3f); // gate both generators off so volume is constant
+        ay.select_register(8);
+        ay.write_data(15);
+        for _ in 0..11 {
+            ay.tick();
+        }
+        assert_eq!(ay.samples_written, 1);
+        let before_reset = ay.samples[0];
+        assert!(before_reset > 0.0);
+        let phase = ay.sample_error;
+
+        ay.reset();
+
+        assert_eq!(*ay.registers(), [0; 16]);
+        assert_eq!(ay.selected_register(), 0);
+        assert_eq!(ay.output(), 0.0);
+        assert_eq!(ay.variant(), Variant::Ym2149);
+        ay.select_register(14);
+        assert_eq!(ay.read_data(), 0x7f);
+        ay.select_register(15);
+        assert_eq!(ay.read_data(), 0x5a);
+        assert_eq!(ay.sample_error, phase);
+        for _ in 0..13 {
+            ay.tick();
+        }
+        let mut output = [0.0; 8];
+        ay.end_frame(&mut output);
+        assert_eq!(output[0], before_reset);
+        assert!(output[1] > 0.0 && output[1] < before_reset);
+        assert_eq!(output[2], 0.0);
+    }
 
     #[test]
     fn register_read_write() {
