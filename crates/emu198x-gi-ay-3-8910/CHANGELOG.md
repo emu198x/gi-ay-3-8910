@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.3](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8910-v0.6.2...emu198x-gi-ay-3-8910-v0.6.3) - 2026-12-04
+
+### Fixed
+
+- *(ay-3-8910)* support the hardware reset pin
+
 ## [0.6.2] - 2026-12-02
 
 ### Changed
