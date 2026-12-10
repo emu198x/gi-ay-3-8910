@@ -60,8 +60,8 @@ static YM_VOLUME: [f32; 32] = {
 };
 
 /// Logarithmic volume table for the AY-3-8910 (0 = silent, 15 = maximum),
-/// the normalised general-AY DAC approximation from the primary reference
-/// (`reference/by-topic/psg-ay-3-8910`). Indices 12-14 previously diverged
+/// the normalised general-AY DAC approximation from the project's reference
+/// notes (unpublished). Indices 12-14 previously diverged
 /// from that table (0.5704/0.6873/0.8482); reconciled to the reference. (#157)
 static VOLUME: [f32; 16] = [
     0.0000, 0.0137, 0.0205, 0.0291, 0.0423, 0.0618, 0.0847, 0.1369, 0.1691, 0.2647, 0.3527, 0.4499,
@@ -469,8 +469,9 @@ impl Ay3_8910 {
         (coarse << 8) | fine
     }
 
-    /// Advance the envelope one step. Faithful to the reference shape table
-    /// (`reference/by-topic/psg-ay-3-8910`) and XRoar's `ay891x.c`: the level
+    /// Advance the envelope one step. Faithful to the envelope shape table
+    /// in the General Instrument AY-3-8910/8912/8913 Programmable Sound Generator
+    /// Data Manual and XRoar's `ay891x.c`: the level
     /// ramps in the current direction (`env_att`); on reaching an endpoint the
     /// Continue/Hold/Alternate bits decide repeat, reverse (triangle), or hold.
     /// Only called while not holding (gated in [`Ay3_8910::tick`]).
