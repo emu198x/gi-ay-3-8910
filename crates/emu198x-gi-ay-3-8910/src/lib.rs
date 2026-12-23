@@ -142,6 +142,32 @@ pub struct Ay3_8910 {
     /// AY-3-8910 or YM2149; see [`Variant`].
     #[serde(skip)]
     variant: Variant,
+
+    /// Host-side channel controls. Configuration like `variant`, so not
+    /// serialised.
+    #[serde(skip)]
+    channels: Channels,
+}
+
+/// Which channels the host leaves out of the mix, and what each has played.
+#[derive(Clone, Default)]
+struct Channels {
+    muted: [bool; 3],
+    /// Set by [`Ay3_8910::record_channels`]; the buffers are empty otherwise.
+    recorded: bool,
+    accum: [f32; 3],
+    samples: [Vec<f32>; 3],
+}
+
+impl Channels {
+    /// Finish an output sample that averages `ticks` AY ticks.
+    fn emit(&mut self, index: usize, ticks: u32) {
+        if self.recorded {
+            for (samples, accum) in self.samples.iter_mut().zip(&mut self.accum) {
+                samples[index] = std::mem::take(accum) / ticks as f32;
+            }
+        }
+    }
 }
 
 fn default_port_a_input_mask() -> u8 {
@@ -184,6 +210,7 @@ impl Ay3_8910 {
             port_a_input_mask: default_port_a_input_mask(),
             port_b_input: default_port_b_input(),
             variant: Variant::Ay3_8910,
+            channels: Channels::default(),
         }
     }
 
@@ -393,7 +420,13 @@ impl Ay3_8910 {
         }
 
         // -- Compute output (sampled at full AY clock rate for accurate downsampling) --
-        let output = self.compute_output();
+        let levels = self.channel_levels();
+        if self.channels.recorded {
+            for (accum, level) in self.channels.accum.iter_mut().zip(levels) {
+                *accum += level;
+            }
+        }
+        let output = self.mix(levels);
 
         // -- Bresenham-style audio downsampling --
         // Accumulate output for averaging over each audio sample period.
@@ -408,6 +441,7 @@ impl Ay3_8910 {
             self.sample_error -= self.ay_clock_hz;
             if self.samples_written < self.samples.len() {
                 self.samples[self.samples_written] = self.sample_accum / self.sample_ticks as f32;
+                self.channels.emit(self.samples_written, self.sample_ticks);
                 self.samples_written += 1;
             }
             self.sample_accum = 0.0;
@@ -423,6 +457,7 @@ impl Ay3_8910 {
         if self.sample_ticks > 0 {
             if self.samples_written < self.samples.len() {
                 self.samples[self.samples_written] = self.sample_accum / self.sample_ticks as f32;
+                self.channels.emit(self.samples_written, self.sample_ticks);
                 self.samples_written += 1;
             }
             // Don't reset sample_accum/sample_ticks — the partial sample
@@ -447,7 +482,43 @@ impl Ay3_8910 {
     /// cartridge feeding its audio pin every CPU cycle.
     #[must_use]
     pub fn output(&self) -> f32 {
-        self.compute_output()
+        self.mix(self.channel_levels())
+    }
+
+    /// Leave a channel (0-2 for A-C) out of the mixed output, or put it back.
+    ///
+    /// This is the host's own mixer, not the chip's: no register changes and
+    /// the generators keep running. A snapshot does not hold it. Channels
+    /// past 2 are ignored.
+    pub fn set_channel_muted(&mut self, channel: usize, muted: bool) {
+        if let Some(slot) = self.channels.muted.get_mut(channel) {
+            *slot = muted;
+        }
+    }
+
+    /// Keep each channel's own samples for [`Self::channel_samples`], or stop.
+    ///
+    /// Off to begin with, because most hosts only want the mix. Turning it on
+    /// allocates once; ticking never does. Call it again after restoring a
+    /// snapshot.
+    pub fn record_channels(&mut self, recorded: bool) {
+        let len = if recorded { self.samples.len() } else { 0 };
+        self.channels.recorded = recorded;
+        self.channels.accum = [0.0; 3];
+        self.channels.samples = std::array::from_fn(|_| vec![0.0; len]);
+    }
+
+    /// One channel's samples, 0.0 to 1.0, whether or not it is muted.
+    ///
+    /// They line up with those [`Self::end_frame`] writes. Read them after it
+    /// and before the next [`Self::tick`], as far as the frame's length.
+    /// Empty for a channel past 2, or if [`Self::record_channels`] is off.
+    #[must_use]
+    pub fn channel_samples(&self, channel: usize) -> &[f32] {
+        self.channels
+            .samples
+            .get(channel)
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Number of samples generated this frame so far.
@@ -549,11 +620,11 @@ impl Ay3_8910 {
         self.env_level
     }
 
-    fn compute_output(&self) -> f32 {
+    /// Each channel's level right now, 0.0 to 1.0.
+    fn channel_levels(&self) -> [f32; 3] {
         let mixer = self.regs[7];
-        let mut total = 0.0f32;
 
-        for ch in 0..3 {
+        std::array::from_fn(|ch| {
             let tone_enable = mixer & (1 << ch) == 0; // Active low
             let noise_enable = mixer & (8 << ch) == 0; // Active low
 
@@ -569,7 +640,7 @@ impl Ay3_8910 {
                 vol_reg & 0x0F
             };
 
-            let amplitude = if !channel_on {
+            if !channel_on {
                 0.0
             } else if self.variant == Variant::Ym2149 {
                 let level = if vol_reg & 0x10 != 0 {
@@ -582,11 +653,18 @@ impl Ay3_8910 {
                 YM_VOLUME[usize::from(level)]
             } else {
                 VOLUME[level as usize]
-            };
+            }
+        })
+    }
 
-            total += amplitude;
+    /// The channels the host has not muted, summed.
+    fn mix(&self, levels: [f32; 3]) -> f32 {
+        let mut total = 0.0f32;
+        for (level, muted) in levels.into_iter().zip(self.channels.muted) {
+            if !muted {
+                total += level;
+            }
         }
-
         // Normalize: max is 3.0 (3 channels at full volume)
         total / 3.0
     }
@@ -633,6 +711,70 @@ mod tests {
         assert_eq!(output[0], before_reset);
         assert!(output[1] > 0.0 && output[1] < before_reset);
         assert_eq!(output[2], 0.0);
+    }
+
+    /// Three tones at different pitches and volumes.
+    fn three_tones(ay: &mut Ay3_8910) {
+        for (reg, value) in [
+            (0, 40),
+            (2, 90),
+            (4, 170),
+            (7, 0x38),
+            (8, 15),
+            (9, 12),
+            (10, 9),
+        ] {
+            ay.select_register(reg);
+            ay.write_data(value);
+        }
+    }
+
+    fn frame(ay: &mut Ay3_8910) -> Vec<f32> {
+        for _ in 0..35_468 {
+            ay.tick();
+        }
+        let mut out = vec![0.0; 960];
+        ay.end_frame(&mut out);
+        out
+    }
+
+    #[test]
+    fn recorded_channels_add_up_to_the_mix() {
+        let mut plain = Ay3_8910::new(1_773_400, 48_000, 960);
+        let mut ay = Ay3_8910::new(1_773_400, 48_000, 960);
+        assert!(ay.channel_samples(0).is_empty());
+        ay.record_channels(true);
+        three_tones(&mut plain);
+        three_tones(&mut ay);
+        for _ in 0..3 {
+            let mix = frame(&mut ay);
+            assert_eq!(mix, frame(&mut plain), "recording changes nothing");
+            for (index, sample) in mix.iter().enumerate() {
+                let sum: f32 = (0..3).map(|ch| ay.channel_samples(ch)[index]).sum();
+                assert!((sum / 3.0 - sample).abs() < 1e-5);
+            }
+        }
+        assert!(ay.channel_samples(3).is_empty());
+    }
+
+    #[test]
+    fn a_muted_channel_leaves_the_mix_but_keeps_running() {
+        let mut plain = Ay3_8910::new(1_773_400, 48_000, 960);
+        let mut ay = Ay3_8910::new(1_773_400, 48_000, 960);
+        ay.record_channels(true);
+        three_tones(&mut plain);
+        three_tones(&mut ay);
+        ay.set_channel_muted(0, true);
+        ay.set_channel_muted(2, true);
+        ay.set_channel_muted(9, true);
+        for (index, sample) in frame(&mut ay).iter().enumerate() {
+            assert!((ay.channel_samples(1)[index] / 3.0 - sample).abs() < 1e-6);
+        }
+        assert!(ay.channel_samples(0).iter().any(|&sample| sample > 0.9));
+        frame(&mut plain);
+        ay.set_channel_muted(0, false);
+        ay.set_channel_muted(2, false);
+        assert_eq!(frame(&mut ay), frame(&mut plain));
     }
 
     #[test]
@@ -1038,11 +1180,11 @@ mod tests {
         ay.write_data(0x3F); // tone and noise off: channels stay high
         ay.select_register(8);
         ay.write_data(15);
-        assert!((ay.compute_output() - YM_VOLUME[31] / 3.0).abs() < 1e-6);
+        assert!((ay.output() - YM_VOLUME[31] / 3.0).abs() < 1e-6);
         ay.write_data(1);
-        assert!((ay.compute_output() - YM_VOLUME[3] / 3.0).abs() < 1e-6);
+        assert!((ay.output() - YM_VOLUME[3] / 3.0).abs() < 1e-6);
         ay.write_data(0);
-        assert_eq!(ay.compute_output(), 0.0);
+        assert_eq!(ay.output(), 0.0);
         assert!(
             (YM_VOLUME[29] / YM_VOLUME[31] - 0.7079).abs() < 1e-3,
             "3 dB per fixed step"

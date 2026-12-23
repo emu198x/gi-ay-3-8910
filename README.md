@@ -28,6 +28,8 @@ single-port `emu198x-gi-ay-3-8912` wraps it and exposes only port A.
   motherboard ties to it, such as the Sinclair 128K's.
 - **Audio:** the output is sampled at the AY clock and averaged down to the
   host's sample rate, one frame at a time.
+- **Channels:** the host can mute a channel, or ask for each channel's own
+  samples beside the mix.
 - **Reset:** the RESET pin clears the registers and restarts the generators.
   It keeps host pin inputs, sample timing and audio already produced.
 - **YM2149:** a variant of the core, selected with `set_variant`. It has a
