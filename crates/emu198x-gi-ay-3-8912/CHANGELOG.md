@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8912-v0.1.2...emu198x-gi-ay-3-8912-v0.1.3) - 2026-12-23
+
+### Added
+
+- mute a channel, and read each channel's own samples
+
 ## [0.1.2] - 2026-12-04
 
 ### Changed
