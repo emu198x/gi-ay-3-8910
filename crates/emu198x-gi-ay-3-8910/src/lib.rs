@@ -59,13 +59,19 @@ static YM_VOLUME: [f32; 32] = {
     table
 };
 
-/// Logarithmic volume table for the AY-3-8910 (0 = silent, 15 = maximum),
-/// the normalised general-AY DAC approximation from the project's reference
-/// notes (unpublished). Indices 12-14 previously diverged
-/// from that table (0.5704/0.6873/0.8482); reconciled to the reference. (#157)
+/// The AY-3-8910's sixteen volume levels, 0 (silent) to 15 (full).
+///
+/// Matthew Westcott measured the AY in a ZX Spectrum in December 2001, and
+/// Russell Marks adjusted the readings for the Spectrum's own amplification.
+/// Both gave the numbers away for any use, in the comp.sys.sinclair thread
+/// "AY output measurements":
+/// <https://groups.google.com/g/comp.sys.sinclair/c/-zCR2kxMryY>
+///
+/// `volume_levels_follow_the_measured_voltages` works them out again from
+/// the voltages.
 static VOLUME: [f32; 16] = [
     0.0000, 0.0137, 0.0205, 0.0291, 0.0423, 0.0618, 0.0847, 0.1369, 0.1691, 0.2647, 0.3527, 0.4499,
-    0.5765, 0.7258, 0.8819, 1.0000,
+    0.5704, 0.6873, 0.8482, 1.0000,
 ];
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -387,8 +393,8 @@ impl Ay3_8910 {
                 let period = (self.regs[6] & 0x1F) as u16;
                 self.noise_counter = period.max(1);
                 // The LFSR advances only every *other* counter expiry — a /2
-                // prescale giving f_noise = f_clock/(16·NP), per the GI datasheet
-                // and MAME's `m_prescale_noise` (ay8910.cpp). Clocking on every
+                // prescale giving f_noise = f_clock/(16·NP), per the GI data sheet
+                // (p5-21, Noise Generator Control). Clocking on every
                 // expiry (f_clock/(8·NP)) makes noise an octave too bright. (#153)
                 self.noise_prescale = !self.noise_prescale;
                 if self.noise_prescale {
@@ -406,8 +412,8 @@ impl Ay3_8910 {
                     let period = self.envelope_period();
                     self.env_counter = period.max(1);
                     // The envelope steps only every *other* counter expiry — the
-                    // AY-3-8910's m_step = 2 (MAME ay8910.cpp), i.e. /256 per
-                    // 16-step cycle = /16 per step. Stepping on every expiry plays
+                    // GI data sheet's f_clock/(256·EP) for a 16-step cycle (p5-21),
+                    // which is /16 per step. Stepping on every expiry plays
                     // every volume envelope an octave too fast. (#152)
                     // The YM2149's 32-step envelope steps on every expiry.
                     self.env_prescale = !self.env_prescale;
@@ -673,6 +679,25 @@ impl Ay3_8910 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The table is Westcott's voltages, scaled to run from 0 to 1, then
+    /// raised to the power 0.95 - level/110 as Marks describes.
+    #[test]
+    fn volume_levels_follow_the_measured_voltages() {
+        const VOLTS: [f32; 16] = [
+            1.147, 1.162, 1.169, 1.178, 1.192, 1.213, 1.238, 1.299, 1.336, 1.457, 1.573, 1.707,
+            1.882, 2.06, 2.32, 2.58,
+        ];
+        for (level, volts) in VOLTS.iter().enumerate() {
+            let scaled = (volts - VOLTS[0]) / (VOLTS[15] - VOLTS[0]);
+            let adjusted = scaled.powf(0.95 - level as f32 / 110.0);
+            assert!(
+                (VOLUME[level] - adjusted).abs() < 2e-4,
+                "level {level}: {} against {adjusted}",
+                VOLUME[level]
+            );
+        }
+    }
 
     #[test]
     fn reset_silences_the_chip_without_discarding_previous_audio() {
