@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.5](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8910-v0.6.4...emu198x-gi-ay-3-8910-v0.6.5) - 2026-12-24
+
+### Fixed
+
+- *(ay-3-8910)* use the measured volume levels
+
 ## [0.6.4](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8910-v0.6.3...emu198x-gi-ay-3-8910-v0.6.4) - 2026-12-23
 
 ### Added
