@@ -81,10 +81,11 @@ MAME and XRoar, which are implementations, not measurements of hardware.
 
 | Area | Checked against |
 |---|---|
-| Noise rate: the shift register advances every 16 times the noise period | The General Instrument datasheet and MAME's `ay8910.cpp`, per a code comment |
-| Envelope rate: one step every 16 times the envelope period | MAME's `ay8910.cpp`, per a code comment |
+| Noise rate: the shift register advances every 16 times the noise period | The General Instrument data sheet, printed p5-21 |
+| Envelope rate: one step every 16 times the envelope period | The same page: a 16-step cycle at the clock divided by 256 times the period |
 | Envelope shapes | The reference shape table in the umbrella reference library and XRoar's `ay891x.c`, per a code comment |
 | Port A pull-down on the Sinclair 128K, reading `$BF` from register 14 | FUSE's `ay_registerport_read`, per a test comment |
+| AY-3-8910 volume levels | Voltages [Matthew Westcott measured](https://groups.google.com/g/comp.sys.sinclair/c/-zCR2kxMryY) on a Spectrum in 2001, with Russell Marks's adjustment for its amplifier |
 | YM2149 envelope steps and DAC levels | The data sheet's nominal 1.5 dB step, per a code comment |
 | Tone output, register read and write, port direction and pins, reset | Expected values in the tests; they name no outside source |
 
@@ -107,9 +108,10 @@ No accuracy bugs are open against this chip.
 
 These are places where I don't know that the crate is right.
 
-- **Volume levels.** The 8910's sixteen volume levels are a normalised
-  approximation of the DAC, taken from the reference library. They are not a
-  measurement of any one chip.
+- **Volume levels on machines other than the Spectrum.** The 8910's sixteen
+  levels come from one Spectrum's chip, measured by Matthew Westcott and
+  adjusted by Russell Marks for the Spectrum's amplifier. Other machines
+  amplify the chip differently, and other chips may vary.
 
 ## Not modelled
 
