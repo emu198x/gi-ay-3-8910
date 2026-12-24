@@ -76,14 +76,13 @@ the 8912 crate's is [here](https://docs.rs/emu198x-gi-ay-3-8912).
 
 Each row is a group of unit tests inside the
 [8910 crate's source](https://github.com/emu198x/gi-ay-3-8910/blob/main/crates/emu198x-gi-ay-3-8910/src/lib.rs).
-The test and code comments name the sources below. "Reference emulators" means
-MAME and XRoar, which are implementations, not measurements of hardware.
+The test and code comments name the sources below.
 
 | Area | Checked against |
 |---|---|
 | Noise rate: the shift register advances every 16 times the noise period | The General Instrument data sheet, printed p5-21 |
 | Envelope rate: one step every 16 times the envelope period | The same page: a 16-step cycle at the clock divided by 256 times the period |
-| Envelope shapes | The reference shape table in the umbrella reference library and XRoar's `ay891x.c`, per a code comment |
+| Envelope shapes | The data sheet's figures 1 and 2, printed p5-22 |
 | Port A pull-down on the Sinclair 128K, reading `$BF` from register 14 | FUSE's `ay_registerport_read`, per a test comment |
 | AY-3-8910 volume levels | Voltages [Matthew Westcott measured](https://groups.google.com/g/comp.sys.sinclair/c/-zCR2kxMryY) on a Spectrum in 2001, with Russell Marks's adjustment for its amplifier |
 | YM2149 envelope steps and DAC levels | The data sheet's nominal 1.5 dB step, per a code comment |
@@ -145,4 +144,5 @@ and the
 Releases go through release-plz: merging its release pull request tags each
 changed crate and publishes it.
 
-Licensed GPL-2.0-or-later.
+Licensed under MIT or Apache-2.0, whichever you prefer. The repository's
+`docs/provenance.md` says how we checked the code.

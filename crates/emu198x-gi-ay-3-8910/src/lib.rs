@@ -1,8 +1,8 @@
 //! General Instrument AY-3-8910 Programmable Sound Generator.
 //!
 //! Source references:
-//! - `knowledge/chips/gi-ay-3-8912.md`
-//! - Adapted from `../Emu198x-Older/crates/gi-ay-3-8912/src/lib.rs`
+//! - General Instrument, *AY-3-8910/8912 Programmable Sound Generator* data
+//!   manual. Page numbers in the comments are its own.
 //!
 //! 3 square-wave tone channels, 1 noise generator, an envelope generator,
 //! and **two** 8-bit bidirectional I/O ports (A = register 14, B =
@@ -74,6 +74,17 @@ static VOLUME: [f32; 16] = [
     0.5704, 0.6873, 0.8482, 1.0000,
 ];
 
+/// What an envelope does once a ramp has reached its last level.
+#[derive(Clone, Copy)]
+enum AfterRamp {
+    /// Stay at this level until the shape register is written again.
+    HoldAt(u8),
+    /// Run the same ramp again: a sawtooth.
+    Repeat,
+    /// Run the ramp the other way: a triangle.
+    Reverse,
+}
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Ay3_8910 {
     /// The 16 registers (directly readable/writable).
@@ -104,7 +115,7 @@ pub struct Ay3_8910 {
     /// Current envelope output level (0-15).
     env_level: u8,
     /// `/2` prescale: the envelope steps only every *other* env-counter expiry
-    /// (the AY-3-8910's `m_step = 2`; see [`Ay3_8910::tick`]).
+    /// (see [`Ay3_8910::tick`]).
     env_prescale: bool,
 
     /// Internal clock prescaler (0-7). The AY divides its input clock
@@ -546,55 +557,52 @@ impl Ay3_8910 {
         (coarse << 8) | fine
     }
 
-    /// Advance the envelope one step. Faithful to the envelope shape table
-    /// in the General Instrument AY-3-8910/8912/8913 Programmable Sound Generator
-    /// Data Manual and XRoar's `ay891x.c`: the level
-    /// ramps in the current direction (`env_att`); on reaching an endpoint the
-    /// Continue/Hold/Alternate bits decide repeat, reverse (triangle), or hold.
-    /// Only called while not holding (gated in [`Ay3_8910::tick`]).
+    /// Move the envelope on by one step: along the current ramp, or from the
+    /// ramp's last level to whatever the shape does next.
+    ///
+    /// The generator is a 4-bit counter that counts up or down (GI data sheet,
+    /// p5-21, Envelope Shape/Cycle Control). A ramp visits every level once,
+    /// so it fills one envelope period (p5-22, Fig. 2).
     fn advance_envelope(&mut self) {
-        let shape = self.regs[13] & 0x0F;
-        let cont = shape & 0x08 != 0;
-        let alternate = shape & 0x02 != 0;
-        let hold = shape & 0x01 != 0;
-
-        if self.env_att {
-            if self.env_level >= self.env_max() {
-                self.env_ramp_complete(cont, alternate, hold);
-            } else {
-                self.env_level += 1;
-            }
-        } else if self.env_level == 0 {
-            self.env_ramp_complete(cont, alternate, hold);
+        let max = self.env_max();
+        let at_last_level = if self.env_att {
+            self.env_level >= max
         } else {
-            self.env_level -= 1;
+            self.env_level == 0
+        };
+
+        if !at_last_level {
+            if self.env_att {
+                self.env_level += 1;
+            } else {
+                self.env_level -= 1;
+            }
+            return;
+        }
+
+        match self.after_ramp() {
+            AfterRamp::HoldAt(level) => {
+                self.env_level = level;
+                self.env_holding = true;
+            }
+            // Jump back to the level this ramp started from.
+            AfterRamp::Repeat => self.env_level = if self.env_att { 0 } else { max },
+            // The next ramp starts from the level this one ended on, so that
+            // level lasts two steps: the "0 0" at the foot of Fig. 2.
+            AfterRamp::Reverse => self.env_att = !self.env_att,
         }
     }
 
-    /// A ramp reached its endpoint. `Continue = 0` (shapes 0-7) always falls to
-    /// silence and holds — the reference's "fall and hold at 0", whichever way
-    /// the ramp ran. With `Continue = 1`: `Hold` ends the envelope at the
-    /// endpoint, flipped by `Alternate` (so shapes 11/13 hold at max); otherwise
-    /// `Alternate` reverses direction (triangle shapes 10/14) and neither bit
-    /// repeats the same ramp (sawtooth shapes 8/12).
-    fn env_ramp_complete(&mut self, cont: bool, alternate: bool, hold: bool) {
-        if !cont {
-            self.env_level = 0;
-            self.env_holding = true;
-            return;
-        }
-        let max = self.env_max();
-        if hold {
-            let endpoint = if self.env_att { max } else { 0 };
-            self.env_level = if alternate { max - endpoint } else { endpoint };
-            self.env_holding = true;
-            return;
-        }
-        if alternate {
-            self.env_att = !self.env_att;
-        } else {
-            // Repeat the same ramp from its start.
-            self.env_level = if self.env_att { 0 } else { max };
+    /// What the selected shape draws after a ramp, read from the GI data
+    /// sheet's Fig. 1 (p5-22). The data sheet numbers registers in octal, so
+    /// its R15 is `regs[13]`; the bits are Continue, Attack, Alternate, Hold.
+    fn after_ramp(&self) -> AfterRamp {
+        match self.regs[13] & 0x0F {
+            0b1000 | 0b1100 => AfterRamp::Repeat,
+            0b1010 | 0b1110 => AfterRamp::Reverse,
+            0b1011 | 0b1101 => AfterRamp::HoldAt(self.env_max()),
+            // 1001, 1111, and every shape with Continue clear.
+            _ => AfterRamp::HoldAt(0),
         }
     }
 
@@ -1029,7 +1037,7 @@ mod tests {
     #[test]
     fn envelope_steps_every_16_ep_ticks() {
         // #152: the envelope steps every 16·EP input clocks — the /8 prescaler
-        // times the AY-3-8910's m_step=2 /2 prescale. Stepping every 8·EP played
+        // times the AY-3-8910's /2 prescale. Stepping every 8·EP played
         // every volume envelope an octave too fast.
         for ep in [1u8, 2, 4] {
             let mut ay = Ay3_8910::new(1_773_400, 44100, 882);
