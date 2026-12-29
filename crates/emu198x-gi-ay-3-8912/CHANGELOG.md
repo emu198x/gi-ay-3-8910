@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.6](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8912-v0.1.5...emu198x-gi-ay-3-8912-v0.1.6) - 2026-12-29
+
+### Performance
+
+- let the AY sound chip advance many clocks at once
+
 ## [0.1.5](https://github.com/emu198x/gi-ay-3-8910/compare/emu198x-gi-ay-3-8912-v0.1.4...emu198x-gi-ay-3-8912-v0.1.5) - 2026-12-24
 
 ### Added
