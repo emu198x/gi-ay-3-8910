@@ -89,6 +89,11 @@ impl Ay3_8912 {
         self.inner.tick();
     }
 
+    /// Advance `clocks` clock cycles: the same as that many [`Self::tick`]s.
+    pub fn run(&mut self, clocks: u32) {
+        self.inner.run(clocks);
+    }
+
     /// Finish the frame and write audio samples (0.0–1.0) to `out`.
     pub fn end_frame(&mut self, out: &mut [f32]) {
         self.inner.end_frame(out);
