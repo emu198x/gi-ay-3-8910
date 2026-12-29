@@ -438,12 +438,39 @@ impl Ay3_8910 {
 
         // -- Compute output (sampled at full AY clock rate for accurate downsampling) --
         let levels = self.channel_levels();
+        self.resample(levels, self.mix(levels));
+    }
+
+    /// Advance `clocks` clock cycles: the same as that many [`Self::tick`]s.
+    ///
+    /// The output only changes when the divide-by-8 prescaler wraps, so it is
+    /// worked out once for the clocks in between.
+    pub fn run(&mut self, mut clocks: u32) {
+        while clocks > 0 {
+            let steady = clocks.min(u32::from(7_u8.saturating_sub(self.prescaler)));
+            if steady == 0 {
+                self.tick();
+                clocks -= 1;
+                continue;
+            }
+            self.prescaler += steady as u8;
+            let levels = self.channel_levels();
+            let output = self.mix(levels);
+            for _ in 0..steady {
+                self.resample(levels, output);
+            }
+            clocks -= steady;
+        }
+    }
+
+    /// Average one clock's output into the current sample.
+    #[inline]
+    fn resample(&mut self, levels: [f32; 3], output: f32) {
         if self.channels.recorded {
             for (accum, level) in self.channels.accum.iter_mut().zip(levels) {
                 *accum += level;
             }
         }
-        let output = self.mix(levels);
 
         // -- Bresenham-style audio downsampling --
         // Accumulate output for averaging over each audio sample period.
@@ -687,6 +714,57 @@ impl Ay3_8910 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `run` must be indistinguishable from the same number of `tick`s, for
+    /// random registers, lengths and both chips.
+    #[test]
+    fn a_run_matches_single_ticks() {
+        let mut state = 0x5EED_8910_u64;
+        let mut rng = move |n: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 20) % n
+        };
+        for variant in [Variant::Ay3_8910, Variant::Ym2149] {
+            let mut run = Ay3_8910::new(1_789_773, 48_000, 960);
+            run.set_variant(variant);
+            run.record_channels(true);
+            let mut ticked = run.clone();
+            let (mut out, mut expected) = ([0.0; 960], [0.0; 960]);
+            let mut heard = 0;
+            for turn in 0..20_000 {
+                let clocks = [rng(4), rng(20), rng(300)][rng(3) as usize] as u32;
+                if rng(3) == 0 {
+                    let (reg, value) = (rng(14) as u8, rng(256) as u8);
+                    for ay in [&mut run, &mut ticked] {
+                        ay.select_register(reg);
+                        ay.write_data(value);
+                    }
+                }
+                run.run(clocks);
+                (0..clocks).for_each(|_| ticked.tick());
+                assert_eq!(
+                    serde_json::to_string(&run).expect("saves"),
+                    serde_json::to_string(&ticked).expect("saves"),
+                    "turn {turn}"
+                );
+                if rng(200) == 0 {
+                    run.end_frame(&mut out);
+                    ticked.end_frame(&mut expected);
+                    assert_eq!(out, expected, "turn {turn}");
+                    heard += out.iter().filter(|&&sample| sample > 0.0).count();
+                    for channel in 0..3 {
+                        assert_eq!(
+                            run.channel_samples(channel),
+                            ticked.channel_samples(channel)
+                        );
+                    }
+                }
+            }
+            assert!(heard > 10_000, "too quiet a test: {heard} samples");
+        }
+    }
 
     /// The table is Westcott's voltages, scaled to run from 0 to 1, then
     /// raised to the power 0.95 - level/110 as Marks describes.
