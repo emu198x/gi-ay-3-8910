@@ -326,9 +326,12 @@ impl Ay3_8910 {
                 // ramp's beginning (0 if rising, 15 if falling).
                 self.env_att = val & 0x04 != 0;
                 self.env_level = if self.env_att { 0 } else { self.env_max() };
-                self.env_counter = 0;
+                // The period counter starts again too, so the first level
+                // lasts a whole step: two counts on the AY-3-8910 (the die's
+                // divide-by-two is reset with the counter), one on the YM2149.
+                self.env_counter = self.envelope_period() - 1;
                 self.env_holding = false;
-                self.env_prescale = false;
+                self.env_prescale = true;
                 val & 0x0F
             }
             _ => val,
@@ -1282,6 +1285,31 @@ mod tests {
         }
     }
 
+    /// Writing the shape starts a whole first step, whatever the envelope was
+    /// doing: 16 clocks times the period on the AY-3-8910, 8 on the YM2149.
+    #[test]
+    fn the_first_envelope_step_lasts_as_long_as_the_others() {
+        for (variant, counts) in [(Variant::Ay3_8910, 2), (Variant::Ym2149, 1)] {
+            for shape in 0..16 {
+                for period in [0, 1, 2, 9] {
+                    for run in [0, 3, 50] {
+                        let mut ay = Ay3_8910::new(2_000_000, 44_100, 882);
+                        ay.set_variant(variant);
+                        write(&mut ay, 11, period);
+                        write(&mut ay, 13, 10);
+                        ay.run(8 * run);
+                        write(&mut ay, 13, shape);
+                        let step = counts * usize::from(period.max(1));
+                        for _ in 0..3 {
+                            let gap = clocks_to_change(&mut ay, Ay3_8910::envelope_level);
+                            assert_eq!(gap, step, "{variant:?}, shape {shape}, period {period}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Written by 0.6.7, which counted down and read a new period only on
     /// running out. Its counters mean the same here, so each count under way
     /// ends when it would have.
@@ -1433,8 +1461,7 @@ mod tests {
         ay.write_data(0x08);
         let top = ay.envelope_level();
         let mut levels = std::collections::BTreeSet::new();
-        // Tick counts at which the level returns to the top; the first cycle
-        // starts mid-prescale, so compare the second.
+        // Tick counts at which the level returns to the top.
         let mut returns = Vec::new();
         let mut previous = top;
         let mut ticks = 0;

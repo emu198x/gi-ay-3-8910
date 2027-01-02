@@ -83,6 +83,7 @@ The test and code comments name the sources below.
 | Noise rate: the shift register advances every 16 times the noise period | The General Instrument data sheet, printed p5-21 |
 | Envelope rate: one step every 16 times the envelope period | The same page: a 16-step cycle at the clock divided by 256 times the period |
 | A new tone, noise or envelope period counting at once, not after the old one ends | The AY-3-8910's [schematic, drawn from photographs of the die](https://github.com/lvd2/ay-3-8910_reverse_engineered) by deathsoft, with lvd's Verilog model of it (2019); for the YM2149, Nicolas Pomarède's measurements on an Atari STF (June 2017), in the notes at the top of [Hatari's `sound.c`](https://github.com/hatari/hatari/blob/main/src/sound.c) |
+| The first envelope step after a write to register 13 lasting as long as the others | The same two sources |
 | Envelope shapes | The data sheet's figures 1 and 2, printed p5-22 |
 | Port A pull-down on the Sinclair 128K, reading `$BF` from register 14 | FUSE's `ay_registerport_read`, per a test comment |
 | AY-3-8910 volume levels | Voltages [Matthew Westcott measured](https://groups.google.com/g/comp.sys.sinclair/c/-zCR2kxMryY) on a Spectrum in 2001, with Russell Marks's adjustment for its amplifier |
@@ -115,6 +116,9 @@ These are places where I don't know that the crate is right.
   the chip may keep a count twice as long as the AY-3-8910's. Hatari models it
   that way; I use the AY-3-8910's circuit for both. Steady noise is the same
   either way.
+- **The last microseconds before a count.** On the AY-3-8910's die, a write to
+  register 13 just before a count can miss it, which makes the first envelope
+  step eight clocks longer. I don't model that.
 - **Volume levels on machines other than the Spectrum.** The 8910's sixteen
   levels come from one Spectrum's chip, measured by Matthew Westcott and
   adjusted by Russell Marks for the Spectrum's amplifier. Other machines
