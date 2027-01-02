@@ -93,10 +93,15 @@ pub struct Ay3_8910 {
     selected: u8,
 
     // Tone generators (3 channels)
+    /// How many internal clocks each counter needs to reach its period, less
+    /// one. The chip counts up, so writing a period changes this by as much;
+    /// see [`Ay3_8910::write_data`]. Read it as signed: below zero, the count
+    /// has passed a period that was just shortened.
     tone_counter: [u16; 3],
     tone_output: [bool; 3],
 
     // Noise generator
+    /// As `tone_counter`.
     noise_counter: u16,
     noise_output: bool,
     /// 17-bit LFSR, taps at bits 0 and 3.
@@ -106,6 +111,7 @@ pub struct Ay3_8910 {
     noise_prescale: bool,
 
     // Envelope generator
+    /// As `tone_counter`.
     env_counter: u32,
     /// Current ramp direction: `true` = rising (attack), `false` = falling
     /// (decay). Seeded from R13 bit 2 on write and flipped on each wrap for the
@@ -295,6 +301,17 @@ impl Ay3_8910 {
 
     /// Write a value to the currently selected register.
     /// On the Spectrum: OUT to port $BFFD.
+    ///
+    /// A new tone, noise or envelope period counts at once. General
+    /// Instrument's data manual (p5-20 and p5-21) speaks of counting down, but
+    /// the chips count up, and start again on reaching the period or finding
+    /// themselves past it. A longer period stretches the count in progress.
+    /// One no longer than the count so far ends it at the next internal clock.
+    ///
+    /// The AY-3-8910's die has comparators that do this (schematic by
+    /// deathsoft and Verilog model by lvd, *ay-3-8910_reverse_engineered*,
+    /// 2019). Nicolas Pomarède measured the same on an Atari STF's YM2149
+    /// (notes of June 2017 in Hatari's `sound.c`).
     pub fn write_data(&mut self, val: u8) {
         let reg = self.selected as usize;
         // Mask register values to their valid bit widths
@@ -309,14 +326,39 @@ impl Ay3_8910 {
                 // ramp's beginning (0 if rising, 15 if falling).
                 self.env_att = val & 0x04 != 0;
                 self.env_level = if self.env_att { 0 } else { self.env_max() };
-                self.env_counter = 0;
+                // The period counter starts again too, so the first level
+                // lasts a whole step: two counts on the AY-3-8910 (the die's
+                // divide-by-two is reset with the counter), one on the YM2149.
+                self.env_counter = self.envelope_period() - 1;
                 self.env_holding = false;
-                self.env_prescale = false;
+                self.env_prescale = true;
                 val & 0x0F
             }
             _ => val,
         };
-        self.regs[reg] = masked;
+
+        match reg {
+            0..=5 => {
+                let ch = reg / 2;
+                let old = self.tone_period(ch);
+                self.regs[reg] = masked;
+                let change = self.tone_period(ch).wrapping_sub(old);
+                self.tone_counter[ch] = self.tone_counter[ch].wrapping_add(change);
+            }
+            6 => {
+                let old = self.noise_period();
+                self.regs[reg] = masked;
+                let change = self.noise_period().wrapping_sub(old);
+                self.noise_counter = self.noise_counter.wrapping_add(change);
+            }
+            11 | 12 => {
+                let old = self.envelope_period();
+                self.regs[reg] = masked;
+                let change = self.envelope_period().wrapping_sub(old);
+                self.env_counter = self.env_counter.wrapping_add(change);
+            }
+            _ => self.regs[reg] = masked,
+        }
     }
 
     /// Read the currently selected register's value.
@@ -391,18 +433,16 @@ impl Ay3_8910 {
 
             // -- Tone generators --
             for ch in 0..3 {
-                if self.tone_counter[ch] == 0 {
-                    let period = self.tone_period(ch);
-                    self.tone_counter[ch] = period.max(1);
+                if self.tone_counter[ch].cast_signed() <= 0 {
+                    self.tone_counter[ch] = self.tone_period(ch);
                     self.tone_output[ch] = !self.tone_output[ch];
                 }
                 self.tone_counter[ch] -= 1;
             }
 
             // -- Noise generator --
-            if self.noise_counter == 0 {
-                let period = (self.regs[6] & 0x1F) as u16;
-                self.noise_counter = period.max(1);
+            if self.noise_counter.cast_signed() <= 0 {
+                self.noise_counter = self.noise_period();
                 // The LFSR advances only every *other* counter expiry — a /2
                 // prescale giving f_noise = f_clock/(16·NP), per the GI data sheet
                 // (p5-21, Noise Generator Control). Clocking on every
@@ -419,9 +459,8 @@ impl Ay3_8910 {
 
             // -- Envelope generator --
             if !self.env_holding {
-                if self.env_counter == 0 {
-                    let period = self.envelope_period();
-                    self.env_counter = period.max(1);
+                if self.env_counter.cast_signed() <= 0 {
+                    self.env_counter = self.envelope_period();
                     // The envelope steps only every *other* counter expiry — the
                     // GI data sheet's f_clock/(256·EP) for a 16-step cycle (p5-21),
                     // which is /16 per step. Stepping on every expiry plays
@@ -572,16 +611,23 @@ impl Ay3_8910 {
 
     // -- Internal helpers --
 
+    // A period of 0 is the same as 1 in all three: the counter has always
+    // counted once by the time it is compared.
+
     fn tone_period(&self, ch: usize) -> u16 {
         let fine = self.regs[ch * 2] as u16;
         let coarse = (self.regs[ch * 2 + 1] & 0x0F) as u16;
-        (coarse << 8) | fine
+        ((coarse << 8) | fine).max(1)
+    }
+
+    fn noise_period(&self) -> u16 {
+        u16::from(self.regs[6] & 0x1F).max(1)
     }
 
     fn envelope_period(&self) -> u32 {
         let fine = self.regs[11] as u32;
         let coarse = self.regs[12] as u32;
-        (coarse << 8) | fine
+        ((coarse << 8) | fine).max(1)
     }
 
     /// Move the envelope on by one step: along the current ramp, or from the
@@ -1134,6 +1180,165 @@ mod tests {
         }
     }
 
+    fn write(ay: &mut Ay3_8910, reg: u8, value: u8) {
+        ay.select_register(reg);
+        ay.write_data(value);
+    }
+
+    /// Internal clocks (eight input clocks each) until `value` next changes.
+    fn clocks_to_change<T: PartialEq>(
+        ay: &mut Ay3_8910,
+        mut value: impl FnMut(&Ay3_8910) -> T,
+    ) -> usize {
+        let before = value(ay);
+        (1..100_000)
+            .find(|_| {
+                ay.run(8);
+                value(ay) != before
+            })
+            .expect("the value changes")
+    }
+
+    /// Both chips, with a tone period of 100 and the envelope and noise idle,
+    /// just after tone A has changed.
+    fn at_a_tone_edge() -> [Ay3_8910; 2] {
+        [Variant::Ay3_8910, Variant::Ym2149].map(|variant| {
+            let mut ay = Ay3_8910::new(1_773_400, 44_100, 882);
+            ay.set_variant(variant);
+            write(&mut ay, 0, 100);
+            clocks_to_change(&mut ay, |ay| ay.tone_output[0]);
+            ay
+        })
+    }
+
+    /// The counters count up and compare, so the time a count has already run
+    /// stays run when its period changes.
+    #[test]
+    fn a_new_tone_period_applies_to_the_count_in_progress() {
+        // (clocks run so far, new period, clocks still to go)
+        for (run, period, left) in [
+            (40, 300, 260), // longer: the count is stretched
+            (40, 60, 20),   // shorter, not yet reached
+            (40, 41, 1),    // reached at the next clock
+            (40, 40, 1),    // the count so far
+            (40, 30, 1),    // already passed
+            (40, 1, 1),
+            (40, 0, 1),
+            (99, 300, 201), // the last clock of the count
+            (99, 100, 1),
+            (99, 50, 1),
+            (0, 50, 50), // the first
+            (0, 0, 1),
+        ] {
+            for mut ay in at_a_tone_edge() {
+                ay.run(8 * run);
+                write(&mut ay, 0, period as u8);
+                write(&mut ay, 1, (period >> 8) as u8);
+                let gap = clocks_to_change(&mut ay, |ay| ay.tone_output[0]);
+                assert_eq!(gap, left, "{run} clocks, then {period}");
+                let gap = clocks_to_change(&mut ay, |ay| ay.tone_output[0]);
+                assert_eq!(gap, period.max(1), "the count after");
+            }
+        }
+    }
+
+    /// The fine and coarse registers are two writes. A period that is briefly
+    /// too short does no harm if the chip doesn't count in between.
+    #[test]
+    fn a_period_written_in_two_halves_keeps_its_count() {
+        for mut ay in at_a_tone_edge() {
+            write(&mut ay, 1, 2); // 612
+            ay.run(8 * 500);
+            write(&mut ay, 1, 0); // 100, already passed
+            write(&mut ay, 1, 3); // 868
+            let gap = clocks_to_change(&mut ay, |ay| ay.tone_output[0]);
+            assert_eq!(gap, 868 - 500);
+        }
+    }
+
+    #[test]
+    fn a_new_noise_period_applies_to_the_count_in_progress() {
+        for (run, period, left) in [(10, 31, 21), (10, 12, 2), (10, 5, 1), (10, 0, 1)] {
+            let mut ay = Ay3_8910::new(1_773_400, 44_100, 882);
+            write(&mut ay, 6, 20);
+            clocks_to_change(&mut ay, |ay| ay.noise_prescale);
+            ay.run(8 * run);
+            write(&mut ay, 6, period);
+            let gap = clocks_to_change(&mut ay, |ay| ay.noise_prescale);
+            assert_eq!(gap, left, "{run} clocks, then {period}");
+        }
+    }
+
+    #[test]
+    fn a_new_envelope_period_applies_to_the_count_in_progress() {
+        for (run, period, left) in [(40, 300_u16, 260), (40, 60, 20), (40, 30, 1), (40, 0, 1)] {
+            let mut ay = Ay3_8910::new(2_000_000, 44_100, 882);
+            ay.set_variant(Variant::Ym2149);
+            write(&mut ay, 11, 100);
+            write(&mut ay, 13, 8);
+            clocks_to_change(&mut ay, Ay3_8910::envelope_level);
+            ay.run(8 * run);
+            write(&mut ay, 11, period as u8);
+            write(&mut ay, 12, (period >> 8) as u8);
+            let gap = clocks_to_change(&mut ay, Ay3_8910::envelope_level);
+            assert_eq!(gap, left, "{run} clocks, then {period}");
+        }
+    }
+
+    /// Writing the shape starts a whole first step, whatever the envelope was
+    /// doing: 16 clocks times the period on the AY-3-8910, 8 on the YM2149.
+    #[test]
+    fn the_first_envelope_step_lasts_as_long_as_the_others() {
+        for (variant, counts) in [(Variant::Ay3_8910, 2), (Variant::Ym2149, 1)] {
+            for shape in 0..16 {
+                for period in [0, 1, 2, 9] {
+                    for run in [0, 3, 50] {
+                        let mut ay = Ay3_8910::new(2_000_000, 44_100, 882);
+                        ay.set_variant(variant);
+                        write(&mut ay, 11, period);
+                        write(&mut ay, 13, 10);
+                        ay.run(8 * run);
+                        write(&mut ay, 13, shape);
+                        let step = counts * usize::from(period.max(1));
+                        for _ in 0..3 {
+                            let gap = clocks_to_change(&mut ay, Ay3_8910::envelope_level);
+                            assert_eq!(gap, step, "{variant:?}, shape {shape}, period {period}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Written by 0.6.7, which counted down and read a new period only on
+    /// running out. Its counters mean the same here, so each count under way
+    /// ends when it would have.
+    const SAVED_BY_0_6_7: &str = r#"{"regs":[200,1,77,0,10,0,9,48,15,16,9,30,0,14,0,0],
+        "selected":4,"tone_counter":[134,75,26],"tone_output":[true,true,false],
+        "noise_counter":8,"noise_output":false,"noise_lfsr":65552,"noise_prescale":false,
+        "env_counter":26,"env_att":false,"env_holding":false,"env_level":10,
+        "env_prescale":false,"prescaler":0,"sample_accum":1.0581,"sample_ticks":19,
+        "sample_error":872200,"ay_clock_hz":1773400,"sample_rate":44100,
+        "samples":[0.07695607],"samples_written":1,"port_a_input_mask":255,
+        "port_b_input":255}"#;
+
+    #[test]
+    fn a_save_from_a_release_that_counted_down_carries_on() {
+        let saved: Ay3_8910 = serde_json::from_str(SAVED_BY_0_6_7).expect("loads");
+        let periods = [456, 77, 10];
+        for (ch, left) in [135, 76, 27].into_iter().enumerate() {
+            let mut ay = saved.clone();
+            let gap = clocks_to_change(&mut ay, |ay| ay.tone_output[ch]);
+            assert_eq!(gap, left, "channel {ch}, the count under way");
+            let gap = clocks_to_change(&mut ay, |ay| ay.tone_output[ch]);
+            assert_eq!(gap, periods[ch], "channel {ch}, the next");
+        }
+        let gap = clocks_to_change(&mut saved.clone(), |ay| ay.noise_prescale);
+        assert_eq!(gap, 9, "noise");
+        let gap = clocks_to_change(&mut saved.clone(), Ay3_8910::envelope_level);
+        assert_eq!(gap, 27, "envelope");
+    }
+
     /// The dedup-consecutive sequence of envelope levels a shape produces, one
     /// entry per step (EP=1 so each step is a fixed interval), starting from the
     /// level set by the R13 write.
@@ -1256,8 +1461,7 @@ mod tests {
         ay.write_data(0x08);
         let top = ay.envelope_level();
         let mut levels = std::collections::BTreeSet::new();
-        // Tick counts at which the level returns to the top; the first cycle
-        // starts mid-prescale, so compare the second.
+        // Tick counts at which the level returns to the top.
         let mut returns = Vec::new();
         let mut previous = top;
         let mut ticks = 0;

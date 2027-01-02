@@ -14,6 +14,12 @@ Matthew Westcott's voltage measurements, with Russell Marks's adjustment, which
 they published for anyone to use. What the Sinclair 128K reads from port A is
 known to us from Fuse. That is a fact, not code.
 
+**Added on 2 January 2027:** how the counters take a new period, and how long
+the first envelope step lasts. Those facts come from the die schematic by
+deathsoft and lvd, and from Nicolas Pomarède's measurements of an Atari STF,
+published in Hatari's source. Both projects are copyleft. We took the facts and
+wrote our own code; no line of either is here.
+
 **How we compared them:** the old and new envelopes gave the same levels, sound
 and saved states for all 16 shapes on both chips, over 3 million clock ticks.
 
